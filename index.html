@@ -39,6 +39,7 @@
       --card: light-dark(#faebeb, #1a1d27);
       --border: light-dark(#3b1818, #323746);
       --ring: light-dark(rgba(122,162,255,0.25), rgba(230,207,169,0.25));
+      --trail: light-dark(#0a0a80, #7f9cff);
     }
     :root[data-theme="light"]{ color-scheme: light; }
     :root[data-theme="dark"]{ color-scheme: dark; }
@@ -296,6 +297,39 @@
       }
     }
 
+    /* Cursor trail: drawn over the page, never in the way of clicks */
+    .cursor-trail{
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 1100;
+      color: var(--trail);
+      opacity: .85;
+    }
+
+    /* Clip that floats over a project with data-preview while it's hovered */
+    .preview{
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 288px;
+      aspect-ratio: 3 / 2;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--card);
+      box-shadow: 0 18px 40px -16px rgba(0,0,0,.5);
+      pointer-events: none;
+      z-index: 30;
+      opacity: 0;
+      visibility: hidden;
+      transition: opacity .18s ease, visibility .18s;
+    }
+    .preview.show{ opacity: 1; visibility: visible; }
+    .preview video{ display: block; width: 100%; height: 100%; object-fit: cover; }
+
     .footer{
       display: flex;
       flex-wrap: wrap;
@@ -424,7 +458,8 @@
       <h2 id="projects">Some projects I've worked / I'm working on</h2>
       <!-- New public GitHub repos are added here automatically (see the script at the bottom).
            Rows written by hand below always win, so use them for custom wording.
-           data-lang sets the language badge. -->
+           data-lang sets the language badge.
+           data-preview="name" plays previews/name.mp4 on hover (name.jpg is its still). -->
       <div class="list" id="project-list">
         <div class="row" data-lang="Python">
           <span class="year">2026</span>
@@ -434,11 +469,11 @@
           <span class="year">2025</span>
           <span><a href="https://hontonidesuka.github.io" target="_blank" rel="noopener">My Portfolio</a> — This website! Created to introduce myself and show my progress.</span>
         </div>
-        <div class="row" data-lang="Java">
+        <div class="row" data-lang="Java" data-preview="elden-thing">
           <span class="year">2025</span>
           <span><a href="https://github.com/hontonidesuka/EldenThing" target="_blank" rel="noopener">EldenRing 2D Recreation</a> — 2D recreation of elden ring on java.</span>
         </div>
-        <div class="row" data-lang="TypeScript">
+        <div class="row" data-lang="TypeScript" data-preview="flappy-bird">
           <span class="year">2025</span>
           <span><a href="https://github.com/hontonidesuka/FlappyBirdTS" target="_blank" rel="noopener">Flappy Bird Recreation</a> — Recreation of Flappy Bird in TypeScript.</span>
         </div>
@@ -714,6 +749,144 @@
       } catch (err) {
         console.warn('Could not load GitHub projects:', err);
       }
+    })();
+  </script>
+
+  <script>
+    // Cursor trail: a ribbon that follows the mouse and tapers away
+    (() => {
+      const LIFE = 450;  // how long the trail lasts, in milliseconds
+      const WIDTH = 12;  // thickness at the cursor, in pixels
+
+      const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+      const canvas = document.createElement('canvas');
+      canvas.className = 'cursor-trail';
+      canvas.setAttribute('aria-hidden', 'true');
+      document.body.append(canvas);
+      const ctx = canvas.getContext('2d');
+      let points = [];
+      let frame = 0;
+
+      const resize = () => {
+        const ratio = window.devicePixelRatio || 1;
+        canvas.width = Math.round(innerWidth * ratio);
+        canvas.height = Math.round(innerHeight * ratio);
+        ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+        ctx.lineCap = 'round';
+      };
+
+      const draw = () => {
+        const now = performance.now();
+        points = points.filter(p => now - p.time < LIFE);
+        ctx.clearRect(0, 0, innerWidth, innerHeight);
+        ctx.strokeStyle = getComputedStyle(canvas).color; // follows the light / dark toggle
+
+        // Curve through the midpoints so fast movements stay smooth
+        for (let i = 1; i < points.length; i++) {
+          const a = points[i - 1], b = points[i], before = points[i - 2] || a;
+          const last = i === points.length - 1;
+          ctx.lineWidth = WIDTH * (1 - (now - b.time) / LIFE);
+          ctx.beginPath();
+          ctx.moveTo((before.x + a.x) / 2, (before.y + a.y) / 2);
+          ctx.quadraticCurveTo(a.x, a.y, last ? b.x : (a.x + b.x) / 2, last ? b.y : (a.y + b.y) / 2);
+          ctx.stroke();
+        }
+        frame = points.length ? requestAnimationFrame(draw) : 0;
+      };
+
+      addEventListener('pointermove', e => {
+        if (e.pointerType === 'touch' || reduced.matches) return;
+        points.push({ x: e.clientX, y: e.clientY, time: performance.now() });
+        if (!frame) frame = requestAnimationFrame(draw);
+      }, { passive: true });
+      // Leaving the window ends the trail, so it doesn't jump to where the mouse comes back
+      document.documentElement.addEventListener('pointerleave', () => { points = []; });
+      addEventListener('resize', resize);
+      resize();
+    })();
+  </script>
+
+  <script>
+    // Project previews: a clip that floats over the row and tilts with the cursor
+    (() => {
+      const TILT = 14; // most the card leans, in degrees
+      const GAP = 14;  // space between the row and the card, in pixels
+
+      const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+      const list = document.getElementById('project-list');
+      const card = document.createElement('div');
+      card.className = 'preview';
+      card.setAttribute('aria-hidden', 'true');
+      const video = document.createElement('video');
+      video.muted = video.loop = video.playsInline = true;
+      video.preload = 'none';
+      card.append(video);
+      document.body.append(card);
+
+      let row = null;
+      let frame = 0;
+      const at = { x: 0, y: 0, rx: 0, ry: 0 };
+      const to = { x: 0, y: 0, rx: 0, ry: 0 };
+
+      const step = () => {
+        let moving = false;
+        for (const key in at) {
+          const gap = to[key] - at[key];
+          at[key] = Math.abs(gap) < 0.05 ? to[key] : at[key] + gap * 0.16;
+          if (at[key] !== to[key]) moving = true;
+        }
+        card.style.transform =
+          `translate(${at.x}px, ${at.y}px) perspective(700px) rotateX(${at.rx}deg) rotateY(${at.ry}deg)`;
+        frame = moving ? requestAnimationFrame(step) : 0;
+      };
+
+      // Above the row so its text stays readable, or below it when there's no room
+      const aim = (x, y) => {
+        const w = card.offsetWidth, h = card.offsetHeight;
+        const box = row.getBoundingClientRect();
+        const above = box.top - GAP - h;
+        to.x = Math.max(12, Math.min(x - w / 2, innerWidth - w - 12));
+        to.y = above > 72 ? above : box.bottom + GAP; // 72 clears the sticky header
+        const lean = reduced.matches ? 0 : TILT;
+        to.ry = ((x - box.left) / box.width * 2 - 1) * lean;
+        to.rx = (1 - (y - box.top) / box.height * 2) * lean * 0.6;
+      };
+
+      const show = (next, x, y) => {
+        const opening = !card.classList.contains('show');
+        if (next !== row) {
+          row = next;
+          video.poster = `previews/${row.dataset.preview}.jpg`;
+          video.src = `previews/${row.dataset.preview}.mp4`;
+        }
+        aim(x, y);
+        if (opening || reduced.matches) Object.assign(at, to);
+        card.classList.add('show');
+        if (!reduced.matches) video.play().catch(() => { /* the still is shown instead */ });
+        if (!frame) frame = requestAnimationFrame(step);
+      };
+      const hide = () => {
+        card.classList.remove('show');
+        video.pause();
+      };
+
+      list.addEventListener('pointermove', e => {
+        if (e.pointerType === 'touch') return;
+        const over = e.target.closest('[data-preview]');
+        if (over) show(over, e.clientX, e.clientY);
+        else hide();
+      });
+      list.addEventListener('pointerleave', hide);
+      addEventListener('scroll', hide, { passive: true });
+
+      // The same for anyone moving through the links with the keyboard
+      list.addEventListener('focusin', e => {
+        const over = e.target.closest('[data-preview]');
+        if (!over || !e.target.matches(':focus-visible')) return;
+        const box = e.target.getBoundingClientRect();
+        show(over, box.right, box.top + box.height / 2);
+      });
+      list.addEventListener('focusout', hide);
     })();
   </script>
 </body>
